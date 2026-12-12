@@ -1,0 +1,11 @@
+import express from "express";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createClient } from "@supabase/supabase-js";
+const app=express(), root=path.dirname(fileURLToPath(import.meta.url)), port=process.env.PORT||3000;
+const db=process.env.SUPABASE_URL&&process.env.SUPABASE_SERVICE_ROLE_KEY?createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY):null;
+const cache=new Map(); app.use(express.json({limit:"30kb"})); app.use(express.static(path.join(root,"public")));
+app.get("/api/health",(_q,s)=>s.json({ok:true,storage:db?"supabase":"memory"}));
+app.get("/api/vehicles",async(_q,s)=>{try{if(!db)return s.json({vehicles:[...cache.values()]});const {data,error}=await db.from("vehicle_positions").select("vehicle_id,label,lat,lon,speed,heading,updated_at").order("updated_at",{ascending:false}).limit(300);if(error)throw error;const latest=new Map();for(const v of data||[])if(!latest.has(v.vehicle_id))latest.set(v.vehicle_id,v);s.json({vehicles:[...latest.values()]});}catch(e){console.error(e);s.status(500).json({error:"No se pudieron consultar vehículos"});}});
+app.post("/api/vehicles/ingest",async(q,s)=>{if(!process.env.VEHICLE_INGEST_TOKEN||q.get("authorization")!==`Bearer ${process.env.VEHICLE_INGEST_TOKEN}`)return s.sendStatus(401);const b=q.body||{};if(!b.vehicle_id||!Number.isFinite(b.lat)||!Number.isFinite(b.lon)||Math.abs(b.lat)>90||Math.abs(b.lon)>180)return s.status(400).json({error:"GPS inválido"});const v={vehicle_id:String(b.vehicle_id),label:String(b.label||b.vehicle_id),lat:b.lat,lon:b.lon,speed:b.speed??null,heading:b.heading??null,updated_at:new Date().toISOString()};try{if(db){const {error}=await db.from("vehicle_positions").insert(v);if(error)throw error;}else cache.set(v.vehicle_id,v);s.status(201).json({ok:true,vehicle:v});}catch(e){console.error(e);s.sendStatus(500);}});
+app.get("*",(_q,s)=>s.sendFile(path.join(root,"public","index.html")));app.listen(port,"0.0.0.0",()=>console.log("GeoTrack GPS on "+port));
